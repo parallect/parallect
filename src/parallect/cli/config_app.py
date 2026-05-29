@@ -6,6 +6,7 @@ that can be tested headlessly via ``App.run_test()`` + pilot.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -61,8 +62,12 @@ def _toml_val(v: object) -> str:
 
 
 def write_toml(path: Path, data: dict) -> None:
-    """Write config dict as TOML."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Write config dict as TOML.
+
+    The config holds plaintext BYOK provider keys and the ``par_live_`` key, so
+    the dir and file are restricted to the owner (CWE-276): 0700 dir, 0600 file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lines = ["# Parallect CLI configuration\n"]
     for section, values in data.items():
         if section == "plugins":
@@ -86,6 +91,7 @@ def write_toml(path: Path, data: dict) -> None:
         else:
             lines.append(f"{section} = {_toml_val(values)}")
     path.write_text("\n".join(lines))
+    os.chmod(path, 0o600)
 
 
 def _mask(key: str) -> str:

@@ -7,13 +7,51 @@ Covers the enhance flow (legacy) and the SaaS research flow
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator
+from urllib.parse import urlparse
 
 import httpx
 
 PARALLECT_API_URL = "https://parallect.ai"
+
+_BLOCKED_URL_HOSTNAMES = {"localhost", "metadata", "metadata.google.internal"}
+
+
+def _validate_external_url(url: str) -> None:
+    """Guard against SSRF (CWE-918) before following a server-provided URL.
+
+    The enhance flow uploads/downloads via ``upload_url`` / ``download_url``
+    returned by the API. A compromised or MITM'd response could point those at
+    internal addresses (e.g. the cloud metadata service 169.254.169.254) to
+    exfiltrate credentials. Require https and a public host. (A hostname could
+    still rebind to an internal IP between this check and the request — TOCTOU;
+    pin a storage allowlist if that stronger threat model is in scope.)
+    """
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        raise ParallectAPIError(f"Refusing non-https URL from API: {url!r}")
+    host = parsed.hostname
+    if not host or host.lower() in _BLOCKED_URL_HOSTNAMES:
+        raise ParallectAPIError(f"Refusing internal/empty host in API URL: {host!r}")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        # Hostname (not an IP literal): https + not-an-internal-name is the bar.
+        # A hostname that DNS-rebinds to an internal IP is a residual risk best
+        # closed by allowlisting the storage host (TODO).
+        return
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    ):
+        raise ParallectAPIError(f"Refusing internal address in API URL: {host!r}")
 
 # ---------------------------------------------------------------------------
 # Exceptions
@@ -107,6 +145,7 @@ async def enhance_bundle(
         _raise_for_status(response)
         job_data = response.json()
 
+        _validate_external_url(job_data["upload_url"])
         with open(bundle_path, "rb") as f:
             upload_resp = await client.put(job_data["upload_url"], content=f.read())
         _raise_for_status(upload_resp)
@@ -134,6 +173,7 @@ async def enhance_bundle(
 
             if status.get("complete"):
                 enhanced_path = bundle_path.with_suffix(".enhanced.prx")
+                _validate_external_url(status["download_url"])
                 download = await client.get(status["download_url"])
                 _raise_for_status(download)
                 enhanced_path.write_bytes(download.content)

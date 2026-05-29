@@ -65,11 +65,13 @@ class GeminiProvider:
                 "Provide comprehensive analysis with citations.\n\n"
                 f"{query}"
             )
-            url = (
-                f"{GEMINI_API_URL}/models/{self.model}:generateContent"
-                f"?key={self.api_key}"
-            )
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            # Auth via header, not URL query param: a key in the URL leaks into
+            # httpx's HTTPStatusError string on any 4xx/5xx (CWE-532).
+            url = f"{GEMINI_API_URL}/models/{self.model}:generateContent"
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                headers={"x-goog-api-key": self.api_key},
+            ) as client:
                 response = await client.post(
                     url,
                     json={
@@ -142,9 +144,11 @@ class GeminiProvider:
     async def _deep_research(self, query: str) -> ProviderResult:
         start = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(
+                timeout=30.0, headers={"x-goog-api-key": self.api_key}
+            ) as client:
                 resp = await client.post(
-                    f"{GEMINI_API_URL}/interactions?key={self.api_key}",
+                    f"{GEMINI_API_URL}/interactions",
                     json={
                         "input": query,
                         "agent": DEEP_AGENT,
@@ -174,12 +178,13 @@ class GeminiProvider:
         Returns (parsed_data, raw_response_text) tuple.
         """
         deadline = time.monotonic() + MAX_POLL_S
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(
+            timeout=30.0, headers={"x-goog-api-key": self.api_key}
+        ) as client:
             while time.monotonic() < deadline:
                 await asyncio.sleep(POLL_INTERVAL_S)
                 resp = await client.get(
-                    f"{GEMINI_API_URL}/interactions/{interaction_id}"
-                    f"?key={self.api_key}",
+                    f"{GEMINI_API_URL}/interactions/{interaction_id}",
                 )
                 resp.raise_for_status()
                 raw_text = resp.text

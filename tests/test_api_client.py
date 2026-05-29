@@ -14,6 +14,7 @@ from parallect.api import (
     JobFailedError,
     JobStatus,
     ParallectAPIClient,
+    ParallectAPIError,
     RateLimitError,
     ServerError,
     UnauthorizedError,
@@ -280,3 +281,61 @@ class TestEnhanceBundle:
 
         with pytest.raises(UnauthorizedError):
             await enhance_bundle(src, "par_bad")
+
+    async def test_rejects_ssrf_upload_url(self, tmp_path: Path, monkeypatch):
+        """A malicious API response can't redirect the upload at an internal/non-https host (CWE-918)."""
+        src = tmp_path / "in.prx"
+        src.write_bytes(b"x")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/enhance/initiate":
+                return httpx.Response(200, json={
+                    "job_id": "j1",
+                    "upload_url": "http://169.254.169.254/latest/meta-data/",
+                    "storage_key": "k1",
+                })
+            return httpx.Response(200, json={})
+
+        orig = httpx.AsyncClient
+
+        def patched(*args, **kwargs):
+            kwargs["transport"] = _mock_transport(handler)
+            return orig(*args, **kwargs)
+
+        monkeypatch.setattr("parallect.api.httpx.AsyncClient", patched)
+
+        with pytest.raises(ParallectAPIError):
+            await enhance_bundle(src, "par_k")
+
+    async def test_rejects_ssrf_download_url(self, tmp_path: Path, monkeypatch):
+        """download_url pointing at a loopback address is refused before the GET."""
+        src = tmp_path / "in.prx"
+        src.write_bytes(b"x")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path == "/api/enhance/initiate":
+                return httpx.Response(200, json={
+                    "job_id": "j1",
+                    "upload_url": "https://upload.example.com/x",
+                    "storage_key": "k1",
+                })
+            if path == "/api/enhance/j1/start":
+                return httpx.Response(200, json={"ok": True})
+            if path == "/api/enhance/j1":
+                return httpx.Response(200, json={
+                    "complete": True,
+                    "download_url": "https://127.0.0.1/out",
+                })
+            return httpx.Response(200)
+
+        orig = httpx.AsyncClient
+
+        def patched(*args, **kwargs):
+            kwargs["transport"] = _mock_transport(handler)
+            return orig(*args, **kwargs)
+
+        monkeypatch.setattr("parallect.api.httpx.AsyncClient", patched)
+
+        with pytest.raises(ParallectAPIError):
+            await enhance_bundle(src, "par_k")
